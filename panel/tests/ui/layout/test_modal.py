@@ -1,3 +1,6 @@
+import json
+import re
+
 import pytest
 
 from panel.layout import Modal, Spacer
@@ -41,6 +44,63 @@ def test_modal_open_close(page):
 
     page.mouse.click(0, 0)
     expect(modal_locator).to_be_hidden()
+
+
+def test_modal_server_changes_do_not_echo(page):
+    modal = Modal(Spacer(width=200, height=200))
+    held_messages = []
+
+    def intercept_websocket(socket):
+        server = socket.connect_to_server()
+        frames = []
+
+        def receive(frame):
+            if not frames:
+                if isinstance(frame, str):
+                    header = json.loads(frame)
+                    if header.get("msgtype") == "PATCH-DOC" and not header.get("num_buffers"):
+                        frames.append(frame)
+                        return
+                server.send(frame)
+                return
+
+            frames.append(frame)
+            if len(frames) < 3:
+                return
+
+            # Bokeh sends a header, metadata and payload as separate frames.
+            events = json.loads(frames[-1])["events"]
+            if any(event["kind"] == "ModelChanged" and event["attr"] == "open" for event in events):
+                held_messages.append((server, frames[:]))
+            else:
+                for part in frames:
+                    server.send(part)
+            frames.clear()
+
+        socket.on_message(receive)
+
+    page.route_web_socket(re.compile(r"/ws(?:\?|$)"), intercept_websocket)
+    serve_component(page, modal)
+    dialog = page.locator("#pnx_dialog_content")
+
+    modal.open = True
+    expect(dialog).to_be_visible()
+    modal.open = False
+    expect(dialog).to_be_hidden()
+    assert not held_messages
+
+    modal.open = True
+    expect(dialog).to_be_visible()
+    page.locator("#pnx_dialog_close").click()
+    expect(dialog).to_be_hidden()
+    wait_until(lambda: len(held_messages) == 1, page)
+    assert modal.open
+
+    server, frames = held_messages.pop()
+    for frame in frames:
+        server.send(frame)
+    wait_until(lambda: not modal.open, page)
+
 
 
 @pytest.mark.parametrize("show_close_button", [True, False])

@@ -62,6 +62,8 @@ export class ModalView extends BkColumnView {
     const {show_close_button} = this.model.properties
     this.on_change([show_close_button], this.update_close_button)
     this.model.on_event(ModalDialogEvent, (event) => {
+      // Update the local state first so the dialog callback does not echo it back to Python.
+      this.model.setv({open: event.open}, {sync: false})
       event.open ? this.modal.show() : this.modal.hide()
     })
   }
